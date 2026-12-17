@@ -4,80 +4,80 @@ on:
   push:
     branches:
       - master
+      - release
 
 permissions:
   contents: read
 
 jobs:
-  Test:
+  UnitTests:
     strategy:
       matrix:
-        # lowest verison here should also be in `engines` field
-        node_version: [18, 'lts/*', '*']
+        # lowest version here should also be in `engines` field
+        node_version: [20, "lts/*", "latest"]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
       - name: Install Node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node_version }}
+          check-latest: true
       - name: Install Dependencies
-        run: npm ci
+        run: npm ci --allow-remote=all
+      - name: Build 🗜️
+        run: npm run build
       - name: Run Unit Tests 👩🏽‍💻
         run: npm run test:unit
       - name: Run Spec Tests 👩🏽‍💻
         run: npm run test:specs
+      - name: Run CJS Tests 👩🏽‍💻
+        run: npm run test:cjs
 
-  Lint:
+  OtherTests:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
       - name: Install Node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
+          node-version: "lts/*"
       - name: Install Dependencies
-        run: npm ci
+        run: npm ci --allow-remote=all
+      - name: Build 🗜️
+        run: npm run build
+      - name: Run UMD Tests 👩🏽‍💻
+        run: npm run test:umd
+      - name: Run Types Tests 👩🏽‍💻
+        run: npm run test:types
       - name: Lint ✨
         run: npm run test:lint
 
-  Build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v3
-      - name: Install Node
-        uses: actions/setup-node@v3
-        with:
-          node-version: 'lts/*'
-      - name: Install Dependencies
-        run: npm ci
-      - name: Build 🗜️
-        run: npm run build
-
   Release:
     permissions:
-      contents: write
-    needs: [Test, Lint, Build]
+      contents: write # to be able to publish a GitHub release
+      # issues: write # to be able to comment on released issues
+      # pull-requests: write # to be able to comment on released pull requests
+      id-token: write # to enable use of OIDC for trusted publishing and npm provenance
+    needs: [UnitTests, OtherTests]
     if: |
-      github.ref == 'refs/heads/master' &&
+      github.ref == 'refs/heads/release' &&
       github.event.repository.fork == false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
       - name: Install Node
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v7
         with:
-          node-version: 'lts/*'
+          node-version: "lts/*"
       - name: Install Dependencies
-        run: npm ci
+        run: npm ci --allow-remote=all
       - name: Build 🗜️
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           export SEMANTIC_RELEASE_NEXT_VERSION=$(npx semantic-release --no-ci --dry-run | grep -oP 'The next release version is \K[0-9]+\.[0-9]+\.[0-9]+')
           echo "Next Version: $SEMANTIC_RELEASE_NEXT_VERSION"
@@ -88,7 +88,20 @@ jobs:
             git commit -am "🗜️ build v$SEMANTIC_RELEASE_NEXT_VERSION [skip ci]"
           fi
       - name: Release 🎉
+        id: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npx semantic-release
+        run: |
+          echo "before_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          npx semantic-release
+      - name: Merge release into master 🔄
+        run: |
+          RELEASE_SHA=$(git rev-parse HEAD)
+          if [ "$RELEASE_SHA" != "${{ steps.release.outputs.before_sha }}" ]; then
+            git fetch origin +refs/heads/master:refs/remotes/origin/master
+            git checkout -B master refs/remotes/origin/master
+            git config user.email "<>"
+            git config user.name "MarkedJS bot"
+            git merge "$RELEASE_SHA" -m "chore(release): merge release into master [skip ci]"
+            git push origin master
+          fi
